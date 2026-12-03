@@ -2,7 +2,7 @@
   "schema": 2,
   "id": "ship-designer-fix",
   "name": "Ship Designer Fix",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Fixes the ship designer filling empty slots / auto-assembling with components the country has not researched (which then cannot be saved: COMPONENT_CANT_BUILD_MISSING_TECH).",
   "dll": "ship_designer_fix.dll",
   "game": {
