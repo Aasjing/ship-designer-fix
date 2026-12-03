@@ -216,3 +216,31 @@ python tools/release.py 0.2.1 --no-release    # 只提交/推送
 
 保护：版本号没变会拒绝；工作区有未提交改动会拒绝（`--no-push` 时跳过这项检查）。
 GitHub token 从 `git credential fill`（Windows 凭据管理器）取，不需要额外配置。
+
+## 游戏更新后怎么适配（`tools/adapt.py`）
+
+插件是按 exe 里的**硬地址**打钩子的，游戏一更新地址就全变。`tools/adapt.py` 用唯一字符串
+重新定位，并读出结构偏移（偏移通常不变，地址每次都变）：
+
+```bash
+python tools/adapt.py            # 只打印：新地址 + 与当前常量的对照 + 结构偏移
+python tools/adapt.py --apply    # 直接写回 src/anchors.h 和 stl-plugin.json 的 exe_timestamps
+```
+
+定位依据（都是 exe 里唯一的字符串，换版本也认）：
+
+| 目标 | 锚点 |
+|---|---|
+| `NShipDesignUtil::CanBuildComponent` | `COMPONENT_CANT_BUILD_MISSING_TECH` |
+| 保存校验 `validate(begin,end,ctx)` | `MISSING_PREREQUISITES` |
+| `CShipDesignerBase::ComponentIsAllowedOnSlot` | 调 CanBuildComponent 且同时引用模板 `+0x228/+0x229`、槽 `+0x94` 的小函数 |
+
+跑完 `--apply` 之后重编、`stl plugin install --link`（**注意这会重置 playset 里的开关，
+装完要 `stl plugin enable <id>`**），再进游戏看日志里三条地址是否更新、两个 hook 是否装上。
+
+已知记录：
+
+| 游戏版本 | build | CanBuildComponent | ComponentIsAllowedOnSlot | ValidateSlots |
+|---|---|---|---|---|
+| 4.6.0 Corona Borealis | `0x6AF6BDEC` | 0xFA5330 | 0x11CB900 | 0x11DC210 |
+| 4.6.1 | `0x6B07CC2B` | 0xFA6EF0 | 0x11CD4B0 | 0x11DDDC0 |
