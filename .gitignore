@@ -9,3 +9,7 @@ dist/
 logs/
 config/
 ship_designer_fix.ini
+
+# Python 缓存
+__pycache__/
+*.pyc
