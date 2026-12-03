@@ -177,6 +177,10 @@ REPAIR #1: 槽 0x…7148  0x…b160 -> 0x…29c0
 
 用户反馈：**填充空槽后能正常保存**。
 
+4.6.1 实测（2026-12-03，build `0x6B07CC2B`，插件 0.1.1）：重定位后同样生效 ——
+日志 `hook ComponentIsAllowedOnSlot 已装（0x11CD4B0）` / `hook ValidateSlots 已装（0x11DDDC0）`，
+游戏内「填充空槽 + 保存」正常。
+
 ## 配置（`ship_designer_fix.ini`，改完重启游戏生效）
 
 | 键 | 默认 | 说明 |
