@@ -154,16 +154,30 @@ def github_token():
 
 
 def api(method, url, token, data=None, ctype="application/json"):
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", "Bearer " + token)
-    req.add_header("Accept", "application/vnd.github+json")
-    if data is not None:
-        req.add_header("Content-Type", ctype)
-    try:
-        with urllib.request.urlopen(req) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        fail(f"{method} {url} -> HTTP {e.code}: " + e.read().decode("utf-8", "replace")[:300])
+    import time
+    last = None
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Authorization", "Bearer " + token)
+        req.add_header("Accept", "application/vnd.github+json")
+        if data is not None:
+            req.add_header("Content-Type", ctype)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:300]
+            if 500 <= e.code < 600 and attempt < 2:
+                last = f"HTTP {e.code}: {body}"
+                time.sleep(2)
+                continue
+            fail(f"{method} {url} -> HTTP {e.code}: " + body)
+        except Exception as e:                      # 网络层抖动（URLError 等）
+            last = repr(e)
+            if attempt < 2:
+                time.sleep(2)
+                continue
+            fail(f"{method} {url} 网络错误: {last}")
 
 
 def release(manifest, zip_path, sha_path, name):
@@ -219,10 +233,24 @@ def main():
     parser.add_argument("--no-push", action="store_true", help="不提交/不推送")
     parser.add_argument("--no-release", action="store_true", help="不发 GitHub Release")
     parser.add_argument("--note", default="", help="提交信息里附加一句说明")
+    parser.add_argument("--release-only", action="store_true",
+                        help="只打包并发 Release（版本号已提交、DLL 已构建时用）")
     args = parser.parse_args()
 
     manifest = read_manifest()
     current = manifest["version"]
+
+    if args.release_only:
+        if args.version and args.version != current:
+            fail(f"清单里是 {current}，跟参数 {args.version} 不一致（--release-only 不改版本号）")
+        dll = os.path.join(PLUGIN_DIR, manifest["dll"])
+        if not os.path.exists(dll):
+            fail("DLL 不存在，先构建")
+        print(f"只发 Release: {current}")
+        zip_path, sha_path, name = package(manifest, dll)
+        release(manifest, zip_path, sha_path, name)
+        print("完成。")
+        return
     if args.version:
         new = args.version
     elif args.bump:
