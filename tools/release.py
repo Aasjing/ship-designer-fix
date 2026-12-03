@@ -74,6 +74,20 @@ def git(*args, capture=False):
     return run(["git"] + list(args), cwd=WORKSPACE, capture=capture)
 
 
+def git_push(*args, attempts=3):
+    """推送可能被网络打断（尤其是 GitHub），重试几次"""
+    import time
+    last = None
+    for attempt in range(attempts):
+        try:
+            return git("push", *args)
+        except subprocess.CalledProcessError as e:
+            last = e
+            print(f"  推送失败（第 {attempt + 1} 次），{10}s 后重试…")
+            time.sleep(10)
+    raise last
+
+
 def read_manifest():
     with open(MANIFEST, encoding="utf-8") as f:
         return json.load(f)
@@ -315,9 +329,14 @@ def main():
             message += "\n\n" + args.note
         git("commit", "-m", message, "-m", f"ship-designer-fix {new}")
         git("push", "origin", "main")
+        # subtree split 重写提交，分支已存在时 split 会拒（不是 HEAD 的祖先）→ 先删再切
+        try:
+            git("branch", "-D", "ship-designer-fix")
+        except subprocess.CalledProcessError:
+            pass
         git("subtree", "split", "--prefix=" + PREFIX, "-b", "ship-designer-fix")
-        git("push", "ship", "ship-designer-fix:main")
-        git("push", "gh", "ship-designer-fix:main")
+        for remote in ("ship", "gh"):
+            git_push("--force-with-lease", remote, "ship-designer-fix:main")
 
     if not args.no_release:
         print("  发 GitHub Release…")
