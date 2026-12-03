@@ -1,0 +1,11 @@
+# 构建产物
+build-mingw/
+dist/
+*.dll
+*.o
+*.obj
+
+# 运行期状态（每台机器不同；config/ 由 launcher 从 defaults/ 生成）
+logs/
+config/
+ship_designer_fix.ini
