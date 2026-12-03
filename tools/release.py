@@ -185,6 +185,35 @@ def github_token():
     return m.group(1).strip()
 
 
+def have_curl():
+    return shutil.which("curl") is not None
+
+
+def curl_json(method, url, token, data=None, ctype="application/json"):
+    """curl 版实现：urllib 在本机偶尔抛 URLError(FileNotFoundError)，curl 一直正常"""
+    cmd = ["curl", "-sS", "-X", method, url,
+           "-H", "Authorization: Bearer " + token,
+           "-H", "Accept: application/vnd.github+json"]
+    temp = None
+    if data is not None:
+        cmd += ["-H", "Content-Type: " + ctype]
+        if ctype == "application/json":
+            cmd += ["--data-binary", data.decode("utf-8")]
+        else:
+            # 二进制（上传资产）：写临时文件再 @
+            import tempfile
+            fd, temp = tempfile.mkstemp()
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            cmd += ["--data-binary", "@" + temp]
+    try:
+        out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return json.loads(out.stdout.decode("utf-8", "replace") or "{}")
+    finally:
+        if temp:
+            os.unlink(temp)
+
+
 def api(method, url, token, data=None, ctype="application/json"):
     import time
     last = None
@@ -206,6 +235,9 @@ def api(method, url, token, data=None, ctype="application/json"):
             fail(f"{method} {url} -> HTTP {e.code}: " + body)
         except Exception as e:                      # 网络层抖动（URLError 等）
             last = repr(e)
+            if have_curl():
+                print(f"  urllib 失败（{last}），改用 curl")
+                return curl_json(method, url, token, data, ctype)
             if attempt < 2:
                 time.sleep(2)
                 continue
@@ -242,16 +274,8 @@ def release(manifest, zip_path, sha_path, name):
             continue
         data = open(path, "rb").read()
         url = f"https://uploads.github.com/repos/{repo}/releases/{rel['id']}/assets?name={asset}"
-        req = urllib.request.Request(url, data=data, method="POST")
-        req.add_header("Authorization", "Bearer " + token)
-        req.add_header("Content-Type", ctype)
-        req.add_header("Accept", "application/vnd.github+json")
-        try:
-            with urllib.request.urlopen(req) as r:
-                info = json.load(r)
-                print(f"  上传 {info['name']} ({info['size']} bytes)")
-        except urllib.error.HTTPError as e:
-            fail(f"上传 {asset} 失败: HTTP {e.code} " + e.read().decode("utf-8", "replace")[:300])
+        info = api("POST", url, token, data, ctype)
+        print(f"  上传 {info.get('name', asset)} ({info.get('size', len(data))} bytes)")
     print(f"  https://github.com/{repo}/releases/tag/{tag}")
 
 
