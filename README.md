@@ -99,10 +99,10 @@ done
 
 ```bat
 :: 用户：装发布包（launcher 的 Plugins 页也有 Update 按钮）
-stl plugin install "C:\path\to\ship-designer-fix-0.1.0.zip"
+stl plugin install "ship-designer-fix-<版本>.zip"
 
-:: 开发者：直接挂工作区这份（--link，config/ 和 logs/ 都留在工程目录）
-stl plugin install "C:\Users\小松岗\Desktop\produces\反编译\ship_designer_fix" --link
+:: 开发者：在仓库根目录执行，挂工作区这份（--link，config/ 和 logs/ 都留在工程目录）
+stl plugin install "<本仓库路径>" --link
 
 stl plugins      :: 确认列表里有 ship-designer-fix
 stl launch
