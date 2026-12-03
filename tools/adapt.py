@@ -13,7 +13,6 @@
     python tools/adapt.py            # 打印定位结果 + 与当前常量的对照
     python tools/adapt.py --apply    # 直接改 src/anchors.h 和 stl-plugin.json（时间戳+地址）
 """
-import importlib.util
 import os
 import re
 import struct
@@ -21,13 +20,34 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_DIR = os.path.dirname(HERE)
-WORKSPACE = os.path.dirname(PLUGIN_DIR)
-EXE = r"E:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe"
-FUI = os.path.join(WORKSPACE, "gamesetup_ext", "tools", "find_ui_inject.py")
+sys.path.insert(0, HERE)
+import peutil as fui  # noqa: E402  （同目录的独立 PE 工具）
 
-spec = importlib.util.spec_from_file_location("fui", FUI)
-fui = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fui)
+# exe 路径：--exe 参数 > 环境变量 STELLARIS_EXE > 常见 Steam 安装位置（哪个存在用哪个）
+COMMON_EXE_PATHS = [
+    r"C:\Program Files (x86)\Steam\steamapps\common\Stellaris\stellaris.exe",
+    r"D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe",
+    r"E:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe",
+    r"F:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe",
+]
+
+
+def exe_path():
+    for i, arg in enumerate(sys.argv):
+        if arg == "--exe" and i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+        if arg.startswith("--exe="):
+            return arg.split("=", 1)[1]
+    env = os.environ.get("STELLARIS_EXE")
+    if env:
+        return env
+    for candidate in COMMON_EXE_PATHS:
+        if os.path.exists(candidate):
+            return candidate
+    return COMMON_EXE_PATHS[0]
+
+
+EXE = exe_path()
 
 
 def pe_timestamp(path):
@@ -52,6 +72,10 @@ def string_function(data, base, sections, pdata, needle):
 
 def main():
     apply = "--apply" in sys.argv
+    if not os.path.exists(EXE):
+        print("找不到 stellaris.exe: %s" % EXE)
+        print("用 --exe <路径> 或环境变量 STELLARIS_EXE 指定。")
+        return 1
     data, base, ts, sections, pdata_rva, pdata_size = fui.load(EXE)
     pdata = fui.Pdata(data, sections, pdata_rva, pdata_size)
     stamp = pe_timestamp(EXE)
@@ -92,25 +116,31 @@ def main():
     if validate is not None:
         vend = pdata.function(validate)[1]
         ins = list(fui.disasm_function(data, sections, base, validate, vend))
+        # 槽条目步长：循环末尾的 add rbx, N
+        for insn in ins:
+            m = re.match(r"rbx, (0x[0-9a-f]+)$", insn["op"])
+            if insn["mnem"] == "add" and m:
+                stride = int(m.group(1), 16)
+                break
+        # 槽/模板偏移：只看 call CanBuildComponent 之前那几条
         for i, insn in enumerate(ins):
-            # 槽条目步长：add rbx, 0x20
-            m = re.match(r"rbx, (0x[0-9a-f]+)", insn["op"])
-            if insn["mnem"] == "add" and m and int(m.group(1), 16) == 0x20:
-                stride = 0x20
-            # [rbx+8] / [rbx+0x10] 作为 slot / template
-            m = re.match(r"rcx, qword ptr \[rbx \+ (0x[0-9a-f]+)\]", insn["op"])
+            if insn["imm"] and (insn["imm"] - base) == cbc:
+                for back in ins[max(0, i - 8):i]:
+                    m = re.match(r"rcx, qword ptr \[(?:rbx)(?: \+ (0x[0-9a-f]+|\d+))?\]", back["op"])
+                    if m:
+                        tmpl_off = int(m.group(1), 0) if m.group(1) else 0
+                    m = re.match(r"r9, qword ptr \[(?:rbx)(?: \+ (0x[0-9a-f]+|\d+))?\]", back["op"])
+                    if m:
+                        slot_off = int(m.group(1), 0) if m.group(1) else 0
+                break
+        # ctx：序言里从 [r8+…] 取的三样（stage / owner / reason）
+        for insn in ins[:24]:
+            m = re.match(r"r14, qword ptr \[(?:r8)(?: \+ (0x[0-9a-f]+|\d+))?\]", insn["op"])
             if m:
-                tmpl_off = int(m.group(1), 16)
-            m = re.match(r"r9, qword ptr \[rbx \+ (0x[0-9a-f]+)\]", insn["op"])
+                ctx_stage = int(m.group(1), 0) if m.group(1) else 0
+            m = re.match(r"r15d, dword ptr \[(?:r8)(?: \+ (0x[0-9a-f]+|\d+))?\]", insn["op"])
             if m:
-                slot_off = int(m.group(1), 16)
-            # ctx: [r8], [r8+8], [r8+0x10]
-            m = re.match(r"rsi, qword ptr \[r8 \+ (0x[0-9a-f]+)\]", insn["op"])
-            if m:
-                ctx_stage = int(m.group(1), 16)
-            m = re.match(r"r15d, dword ptr \[r8 \+ (0x[0-9a-f]+)\]", insn["op"])
-            if m:
-                ctx_owner = int(m.group(1), 16)
+                ctx_owner = int(m.group(1), 0) if m.group(1) else 0
     print("\nValidateSlots            0x%X (字符串 0x%X)" % (validate if validate else 0, val_str if val_str else 0))
     print("  条目步长               %s" % ("0x%X" % stride if stride else "?"))
     print("  [entry+槽] / [entry+模板]  +0x%X / +0x%X" % (slot_off or 0, tmpl_off or 0))
@@ -144,10 +174,18 @@ def main():
     if allowed is None:
         print("\n! 找不到 ComponentIsAllowedOnSlot")
 
-    print("\n=== 与当前常量对照 ===")
-    print("  CanBuildComponent        0xFA5330 -> 0x%X" % cbc)
-    print("  ValidateSlots            0x11DC210 -> 0x%X" % (validate or 0))
-    print("  ComponentIsAllowedOnSlot 0x11CB900 -> 0x%X" % (allowed or 0))
+    header_text = open(os.path.join(PLUGIN_DIR, "src", "anchors.h"), encoding="utf-8").read()
+
+    def current(name):
+        m = re.search(name + r" = (0x[0-9A-Fa-f]+)", header_text)
+        return m.group(1) if m else "?"
+
+    print("\n=== 与 src/anchors.h 当前常量对照 ===")
+    print("  CanBuildComponent        %s -> 0x%X" % (current("can_build_component"), cbc))
+    print("  ValidateSlots            %s -> 0x%X" % (current("validate_slots"), validate or 0))
+    print("  ComponentIsAllowedOnSlot %s -> 0x%X" % (current("component_is_allowed"), allowed or 0))
+    if prereq_off:
+        print("  template prereq offset   %s -> 0x%X" % (current("template_prereq_offset"), prereq_off))
 
     if not apply:
         print("\n（加 --apply 会把这些连同新时间戳写进 src/anchors.h 与 stl-plugin.json）")

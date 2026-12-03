@@ -80,19 +80,31 @@ if (!ok) 跳过这次放置;
 
 ## 构建
 
+依赖两样东西（都不在仓库里）：
+
+- **g++**（MinGW-w64，x86_64）：默认走 PATH 里的 `g++`，也可以用环境变量 `CXX` 指定
+- **MinHook** 源码：放在 `third_party/minhook/`（含 `include/` 与 `src/`），或用 `MINHOOK_DIR` 指到别处
+
 ```bash
-# MinHook 的 C 文件只需编一次（复用 gamesetup_ext 里的 third_party/minhook）
-GXX="$LOCALAPPDATA/gse-toolchain/mingw64/bin/g++.exe"
+# ① MinHook 的 C 部分只需编一次
 mkdir -p build-mingw/objhook
-for f in ../gamesetup_ext/third_party/minhook/src/*.c ../gamesetup_ext/third_party/minhook/src/hde/*.c; do
-  "$GXX" -O2 -I../gamesetup_ext/third_party/minhook/include -I../gamesetup_ext/third_party/minhook/src \
+for f in third_party/minhook/src/*.c third_party/minhook/src/hde/*.c; do
+  "${CXX:-g++}" -O2 -Ithird_party/minhook/include -Ithird_party/minhook/src \
          -c "$f" -o "build-mingw/objhook/$(basename "$f" .c).o"
 done
-"$GXX" -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE \
-  -DGSE_WITH_MINHOOK -Isrc -I../gamesetup_ext/third_party/minhook/include \
+
+# ② 插件本体
+"${CXX:-g++}" -std=c++17 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE \
+  -DGSE_WITH_MINHOOK -Isrc -Ithird_party/minhook/include \
   -shared -static -static-libgcc -static-libstdc++ \
   src/dllmain.cpp src/plugin.cpp src/anchors.cpp src/log.cpp src/util.cpp src/hook_minhook.cpp \
   build-mingw/objhook/*.o -o ship_designer_fix.dll -lole32 -luuid
+```
+
+`tools/release.py` 干的就是这两步（外加打包发版），上面的命令等价于：
+
+```bash
+python tools/release.py --bump patch --no-push --no-release   # 只构建 + 打包
 ```
 
 安装（**必须做，否则 DLL 不会被加载**）：
@@ -227,9 +239,13 @@ GitHub token 从 `git credential fill`（Windows 凭据管理器）取，不需�
 重新定位，并读出结构偏移（偏移通常不变，地址每次都变）：
 
 ```bash
-python tools/adapt.py            # 只打印：新地址 + 与当前常量的对照 + 结构偏移
-python tools/adapt.py --apply    # 直接写回 src/anchors.h 和 stl-plugin.json 的 exe_timestamps
+python tools/adapt.py                      # 只打印：新地址 + 与当前常量的对照 + 结构偏移
+python tools/adapt.py --exe "…\stellaris.exe"   # 游戏不在常见 Steam 位置时指定
+python tools/adapt.py --apply              # 直接写回 src/anchors.h 和 stl-plugin.json 的 exe_timestamps
 ```
+
+exe 路径来源：`--exe` 参数 → 环境变量 `STELLARIS_EXE` → 常见 Steam 安装位置。
+脚本只依赖 `tools/peutil.py`（自带的 PE/反汇编小工具）和 `capstone`，不需要别的项目。
 
 定位依据（都是 exe 里唯一的字符串，换版本也认）：
 

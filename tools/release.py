@@ -33,11 +33,26 @@ MANIFEST = os.path.join(PLUGIN_DIR, "stl-plugin.json")
 DIST = os.path.join(PLUGIN_DIR, "dist")
 PREFIX = "ship_designer_fix"           # 工作区里的子目录名（subtree prefix）
 
+# 编译器：$CXX > PATH 里的 g++ > 常见工具链位置（只是省事，别指望一定在）
 GXX_CANDIDATES = [
-    os.path.join(os.environ.get("LOCALAPPDATA", ""), "gse-toolchain", "mingw64", "bin", "g++.exe"),
+    os.environ.get("CXX", ""),
     "g++",
+    os.path.join(os.environ.get("LOCALAPPDATA", ""), "gse-toolchain", "mingw64", "bin", "g++.exe"),
 ]
-MINHOOK = os.path.join(WORKSPACE, "gamesetup_ext", "third_party", "minhook")
+
+
+def minhook_dir():
+    """MinHook 源码位置：$MINHOOK_DIR > <插件目录>/third_party/minhook > 工作区里兄弟项目的 third_party/minhook"""
+    explicit = os.environ.get("MINHOOK_DIR")
+    if explicit:
+        return explicit
+    local = os.path.join(PLUGIN_DIR, "third_party", "minhook")
+    if os.path.isdir(local):
+        return local
+    sibling = os.path.join(WORKSPACE, "gamesetup_ext", "third_party", "minhook")  # 同一工作区里的兄弟项目
+    if os.path.isdir(sibling):
+        return sibling
+    fail("找不到 MinHook：把它放到 <插件目录>/third_party/minhook，或设 MINHOOK_DIR")
 SOURCES = ["dllmain.cpp", "plugin.cpp", "anchors.cpp", "log.cpp", "util.cpp", "hook_minhook.cpp"]
 
 
@@ -85,33 +100,36 @@ def bump(version, kind):
 
 def find_gxx():
     for candidate in GXX_CANDIDATES:
+        if not candidate:
+            continue
         if os.path.isabs(candidate):
             if os.path.exists(candidate):
                 return candidate
         elif shutil.which(candidate):
-            return candidate
-    fail("找不到 g++（试过 gse-toolchain 和 PATH）")
+            return shutil.which(candidate)
+    fail("找不到 C++ 编译器：设 $CXX，或把 g++ 放进 PATH")
 
 
 def build():
     gxx = find_gxx()
+    minhook = minhook_dir()
     objdir = os.path.join(PLUGIN_DIR, "build-mingw", "objhook")
     os.makedirs(objdir, exist_ok=True)
     if not any(f.endswith(".o") for f in os.listdir(objdir)):
         print("编译 MinHook（一次性）…")
-        for root, _dirs, files in os.walk(os.path.join(MINHOOK, "src")):
+        for root, _dirs, files in os.walk(os.path.join(minhook, "src")):
             for name in files:
                 if not name.endswith(".c"):
                     continue
                 src = os.path.join(root, name)
                 obj = os.path.join(objdir, os.path.splitext(name)[0] + ".o")
-                run([gxx, "-O2", "-I" + os.path.join(MINHOOK, "include"),
-                     "-I" + os.path.join(MINHOOK, "src"), "-c", src, "-o", obj])
+                run([gxx, "-O2", "-I" + os.path.join(minhook, "include"),
+                     "-I" + os.path.join(minhook, "src"), "-c", src, "-o", obj])
     objects = [os.path.join(objdir, f) for f in os.listdir(objdir) if f.endswith(".o")]
     dll = os.path.join(PLUGIN_DIR, read_manifest()["dll"])
     common = ["-std=c++17", "-O2", "-Wall", "-Wextra", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX",
               "-DUNICODE", "-D_UNICODE", "-D_CRT_SECURE_NO_WARNINGS", "-DGSE_WITH_MINHOOK",
-              "-Isrc", "-I" + os.path.join(MINHOOK, "include")]
+              "-Isrc", "-I" + os.path.join(minhook, "include")]
     run([gxx] + common + ["-shared", "-static", "-static-libgcc", "-static-libstdc++"] +
         [os.path.join("src", s) for s in SOURCES] + objects +
         ["-o", dll, "-lole32", "-luuid"], cwd=PLUGIN_DIR)
