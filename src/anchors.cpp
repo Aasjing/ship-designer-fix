@@ -16,7 +16,7 @@ namespace {
 constexpr AnchorsRva kAnchors;
 Config g_config;
 
-// 槽条目布局（从 0x11DC210 反汇编读出）
+// 槽条目布局（从 0x11E4F40 反汇编读出）
 constexpr std::size_t kEntryStride = 0x20;
 constexpr std::size_t kEntrySlot = 8;
 constexpr std::size_t kEntryTemplate = 0x10;

@@ -1,11 +1,12 @@
 # Ship Designer Fix (ship-designer-fix)
 
-版本 **0.1.0**。安装包在 Releases 里：`ship-designer-fix-0.1.0.zip`（清单在最外层，旁边是 DLL）。
+版本 **0.1.3**。安装包在 Releases 里：`ship-designer-fix-0.1.3.zip`（清单在最外层，旁边是 DLL）。
 
 修 Stellaris 舰船设计器里「自动装配 / 填充空槽」把**没研究出来的部件**放进槽里，
 然后槽位 tooltip 弹 `§R缺少必要的科技：…§!` 的问题。
 
-状态：**已生效**（2026-11-27 实测：点「填充空槽」后可以正常保存）。
+状态：**已生效**（2026-11-27 实测：点「填充空槽」后可以正常保存）。4.6.2 已重定位并重建 DLL，
+启动游戏确认 DLL 加载 + 两个 hook 装上；设计器里的实际操作尚未重测（见文末「实测结果」）。
 做法：`ComponentIsAllowedOnSlot` 记录“这个槽能造哪些档”，保存校验前把造不了的槽换成能造的那档；
 连一个能造的都没有的槽就清空（`fallback_clear`）。
 
@@ -37,21 +38,21 @@
 （本机观察国），不是设计图归属国，只有 `EDesignOwner == 1`（联邦）分支才枚举成员。
 联邦设计 / 观察者视角下可能误报。
 
-## 4.6 (build 0x6AF6BDEC) 地址表
+## 4.6.2 (build 0x6B12A621) 地址表
 
-定位方法：唯一的字符串 + RIP 引用反查（`tools/locate.py` 可复现）。
+定位方法：唯一的字符串 + RIP 引用反查（`tools/adapt.py` 可复现）。
 
 | 用途 | RVA | 依据 |
 |---|---|---|
-| `NShipDesignUtil::CanBuildComponent` | **0xFA5330** | 引用 `COMPONENT_CANT_BUILD_MISSING_TECH` |
-| `CGameState::GetLocalObserved` | 0x302220 | 该函数里 `mov rcx,[g_CurrentGameState]; call` |
-| `CComponentTemplate::IsAllowed` | 0x7208A0 | 同上，第 2 个 call |
-| `CComponentTemplate::IsValidForCountry` | 0x71EF00 | `param_2==0` 分支 |
-| `CTechnologyPrereqNodeAnd::IsValidFor` | 0xB1B1B0 | 科技校验本体 |
-| `CTechnologyPrereqNodeAnd::CollectAllMissingTechs` | 0xB1B6E0 | 收集缺哪些科技 |
-| `g_CurrentGameState` | 0x3340908 | `mov r13,[rip+0x239b595]` |
+| `NShipDesignUtil::CanBuildComponent` | **0xFAE090** | 引用 `COMPONENT_CANT_BUILD_MISSING_TECH` |
+| `CGameState::GetLocalObserved` | 0x303740 | 该函数里 `mov rcx,[g_CurrentGameState]; call` |
+| `CComponentTemplate::IsAllowed` | 0x723A90 | 同上，第 2 个 call |
+| `CComponentTemplate::IsValidForCountry` | 0x7220F0 | `param_2==0` 分支 |
+| `CTechnologyPrereqNodeAnd::IsValidFor` | 0xB21530 | 科技校验本体 |
+| `CTechnologyPrereqNodeAnd::CollectAllMissingTechs` | 0xB21A60 | `IsValidFor` 后、遍历同一子节点数组（`+0x10/+0x1C`）调虚表 `+0x18` |
+| `g_CurrentGameState` | 0x3359B98 | `mov r13,[rip+0x23abac5]` |
 | 模板里 prerequisites 节点偏移 | **+0x2D0** | `lea r12,[rdi+0x2d0]`（4.5 是 +0x288） |
-| `CCountry::AddRequiredComponentsToShipDesign` | 0x7DEFF0 | 引用 `invalid component template for ship design` |
+| `CCountry::AddRequiredComponentsToShipDesign` | 0x7E32D0 | 引用 `invalid component template for ship design` |
 
 ## 第一版做了什么
 
@@ -131,7 +132,7 @@ tag（`v0.1.0`）比 `version` 大时提示更新，按 `update.asset`（`ship-d
 配置文件查找顺序：`<插件目录>\config\ship_designer_fix.ini` → `<插件目录>\ship_designer_fix.ini` → 内置默认值。
 
 判断"真的加载了"：启动后日志里应出现
-`hook CanBuildComponent 已装（0xFA5330）`。
+`hook CanBuildComponent 已装（0xFAE090）`。
 
 ## 运行期实测（2026-11-27，hook CanBuildComponent 打出来的）
 
@@ -193,6 +194,11 @@ REPAIR #1: 槽 0x…7148  0x…b160 -> 0x…29c0
 日志 `hook ComponentIsAllowedOnSlot 已装（0x11CD4B0）` / `hook ValidateSlots 已装（0x11DDDC0）`，
 游戏内「填充空槽 + 保存」正常。
 
+4.6.2（build `0x6B12A621`，插件 0.1.3）：地址已重定位（`ComponentIsAllowedOnSlot` 0x11D4630、
+`ValidateSlots` 0x11E4F40），DLL 已重建；启动游戏确认两个 hook 都装上：
+日志 `hook ComponentIsAllowedOnSlot 已装（0x11D4630）` / `hook ValidateSlots 已装（0x11E4F40）`。
+**舰船设计器里的「填充空槽 + 保存」还没重新点过**，需要进一局实际验证。
+
 ## 配置（`ship_designer_fix.ini`，改完重启游戏生效）
 
 | 键 | 默认 | 说明 |
@@ -236,7 +242,7 @@ GitHub token 从 `git credential fill`（Windows 凭据管理器）取，不需�
 ## 游戏更新后怎么适配（`tools/adapt.py`）
 
 插件是按 exe 里的**硬地址**打钩子的，游戏一更新地址就全变。`tools/adapt.py` 用唯一字符串
-重新定位，并读出结构偏移（偏移通常不变，地址每次都变）：
+重新定位三个 hook 点，并读出结构偏移和几个核对用地址（偏移通常不变，地址每次都变）：
 
 ```bash
 python tools/adapt.py                      # 只打印：新地址 + 与当前常量的对照 + 结构偏移
@@ -264,3 +270,4 @@ exe 路径来源：`--exe` 参数 → 环境变量 `STELLARIS_EXE` → 常见 St
 |---|---|---|---|---|
 | 4.6.0 Corona Borealis | `0x6AF6BDEC` | 0xFA5330 | 0x11CB900 | 0x11DC210 |
 | 4.6.1 | `0x6B07CC2B` | 0xFA6EF0 | 0x11CD4B0 | 0x11DDDC0 |
+| 4.6.2 | `0x6B12A621` | 0xFAE090 | 0x11D4630 | 0x11E4F40 |

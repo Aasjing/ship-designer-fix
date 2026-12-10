@@ -3,11 +3,14 @@
 定位全靠唯一字符串 + 调用形状，所以换小版本也能复现：
 
   1. "COMPONENT_CANT_BUILD_MISSING_TECH" -> NShipDesignUtil::CanBuildComponent
-     从它的反汇编里读: 观查国调用、prereq 节点偏移、IsValidFor 目标
+     从它的反汇编里读: 观查国调用、prereq 节点偏移、IsValidFor 目标，
+     以及 GetLocalObserved / Template::IsAllowed / g_CurrentGameState
   2. "MISSING_PREREQUISITES"             -> 保存校验 validate(begin, end, ctx)
      校验它遍历槽条目用的步长/(槽,模板)偏移
   3. 调用 CanBuildComponent 且同时引用模板 size/type（+0x228/+0x229）的小函数
      -> CShipDesignerBase::ComponentIsAllowedOnSlot（记录“槽能造什么”的钩子）
+  4. IsValidFor 后面、遍历同一子节点数组调虚表 +0x18 的小函数
+     -> CTechnologyPrereqNodeAnd::CollectAllMissingTechs（只用于核对）
 
 用法:
     python tools/adapt.py            # 打印定位结果 + 与当前常量的对照
@@ -70,6 +73,26 @@ def string_function(data, base, sections, pdata, needle):
     return None, va
 
 
+def find_collect_missing(pdata, data, sections, base, is_valid_rva):
+    """CTechnologyPrereqNodeAnd::CollectAllMissingTechs。
+
+    形状：紧跟在 IsValidFor 后面不远、遍历同一套子节点数组（+0x10 指针、+0x1c 个数），
+    对每个孩子调虚表 +0x18（Windows 的槽位比 4.5 Linux 小 8：4.5 是 +0x20）。
+    """
+    for begin, end in pdata.entries:
+        if begin <= is_valid_rva or begin - is_valid_rva > 0x1000:
+            continue
+        if end - begin > 0x100:
+            continue
+        ins = list(fui.disasm_function(data, sections, base, begin, end))
+        ops = [i["op"] for i in ins]
+        if not any("+ 0x1c]" in op for op in ops) or not any("+ 0x10]" in op for op in ops):
+            continue
+        if any(i["mnem"] == "call" and "+ 0x18]" in i["op"] for i in ins):
+            return begin
+    return None
+
+
 def main():
     apply = "--apply" in sys.argv
     if not os.path.exists(EXE):
@@ -89,15 +112,27 @@ def main():
     cbc_end = pdata.function(cbc)[1]
     calls = {}
     prereq_off = None
+    call_order = []
+    game_state_global = None
     for insn in fui.disasm_function(data, sections, base, cbc, cbc_end):
         if insn["imm"]:
             calls.setdefault(insn["imm"] - base, 0)
             calls[insn["imm"] - base] += 1
+            if insn["mnem"] == "call":
+                call_order.append(insn["imm"] - base)
+        if game_state_global is None and insn["mnem"] == "mov" and re.match(r"r13, qword ptr \[rip", insn["op"]):
+            game_state_global = insn["rip"] - base
         m = re.match(r"r12, \[rdi \+ (0x[0-9a-f]+)\]", insn["op"])
         if m:
             prereq_off = int(m.group(1), 16)
+    # 序言里前两个直接调用：GetLocalObserved、CComponentTemplate::IsAllowed
+    get_local_observed = call_order[0] if len(call_order) > 0 else None
+    template_is_allowed = call_order[1] if len(call_order) > 1 else None
     print("\nCanBuildComponent        0x%X (字符串 0x%X)" % (cbc, cbc_str))
     print("  prereq 节点偏移        +0x%X" % prereq_off if prereq_off else "  prereq 节点偏移 ?")
+    print("  GetLocalObserved       0x%X" % get_local_observed if get_local_observed else "  GetLocalObserved ?")
+    print("  Template::IsAllowed    0x%X" % template_is_allowed if template_is_allowed else "  Template::IsAllowed ?")
+    print("  g_CurrentGameState     0x%X" % game_state_global if game_state_global else "  g_CurrentGameState ?")
     # IsValidFor：CanBuildComponent 里被调、且参数是 (prereq, country, 0, 0) 的那个
     is_valid = 0xB1B1B0  # 旧值，用于对照；下面尝试从 call 里找“紧跟 r12 的那次调用”
     r12_call = None
@@ -108,6 +143,8 @@ def main():
             break
         prev_was_lea_r12 = bool(re.match(r"r12, \[rdi \+", insn["op"])) or insn["op"].startswith("rcx, r12")
     print("  IsValidFor(候选)       0x%X" % (r12_call if r12_call else is_valid))
+    collect_missing = find_collect_missing(pdata, data, sections, base, r12_call) if r12_call else None
+    print("  CollectMissingTechs    0x%X" % collect_missing if collect_missing else "  CollectMissingTechs ?")
 
     # ---- 2) 保存校验 ----
     validate, val_str = string_function(data, base, sections, pdata, b"MISSING_PREREQUISITES")
@@ -184,6 +221,11 @@ def main():
     print("  CanBuildComponent        %s -> 0x%X" % (current("can_build_component"), cbc))
     print("  ValidateSlots            %s -> 0x%X" % (current("validate_slots"), validate or 0))
     print("  ComponentIsAllowedOnSlot %s -> 0x%X" % (current("component_is_allowed"), allowed or 0))
+    print("  GetLocalObserved         %s -> 0x%X" % (current("get_local_observed"), get_local_observed or 0))
+    print("  Template::IsAllowed      %s -> 0x%X" % (current("template_is_allowed"), template_is_allowed or 0))
+    print("  Prereq::IsValidFor       %s -> 0x%X" % (current("prereq_is_valid"), r12_call or 0))
+    print("  CollectMissingTechs      %s -> 0x%X" % (current("collect_missing_techs"), collect_missing or 0))
+    print("  g_CurrentGameState       %s -> 0x%X" % (current("game_state_global"), game_state_global or 0))
     if prereq_off:
         print("  template prereq offset   %s -> 0x%X" % (current("template_prereq_offset"), prereq_off))
 
@@ -199,6 +241,14 @@ def main():
         text = re.sub(r"(validate_slots = )0x[0-9A-Fa-f]+", r"\g<1>0x%X" % validate, text)
     if allowed:
         text = re.sub(r"(component_is_allowed = )0x[0-9A-Fa-f]+", r"\g<1>0x%X" % allowed, text)
+    if get_local_observed:
+        text = re.sub(r"(get_local_observed = )0x[0-9A-Fa-f]+", r"\g<1>0x%X" % get_local_observed, text)
+    if template_is_allowed:
+        text = re.sub(r"(template_is_allowed = )0x[0-9A-Fa-f]+", r"\g<1>0x%X" % template_is_allowed, text)
+    if collect_missing:
+        text = re.sub(r"(collect_missing_techs = )0x[0-9A-Fa-f]+", r"\g<1>0x%X" % collect_missing, text)
+    if game_state_global:
+        text = re.sub(r"(game_state_global = )0x[0-9A-Fa-f]+", r"\g<1>0x%X" % game_state_global, text)
     if prereq_off:
         text = re.sub(r"(template_prereq_offset = )0x[0-9A-Fa-f]+", r"\g<1>0x%X" % prereq_off, text)
     if r12_call:
